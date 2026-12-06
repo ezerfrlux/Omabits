@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Omabits
+GenericName=Habit Tracker
+Comment=Minimalist habit tracker and calendar
+Exec=omabits
+TryExec=omabits
+Icon=omabits
+Terminal=false
+Categories=Utility;
+Keywords=habits;tracker;routine;streaks;calendar;omarchy;
+StartupNotify=true
+StartupWMClass=omabits

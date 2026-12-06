@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Cargo lock is kept for applications, but a release archive may drop it
+# /Cargo.lock
+
+# Local database and runtime files
+*.db
+*.db-shm
+*.db-wal
+omabits.db*
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

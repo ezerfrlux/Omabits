@@ -1,0 +1,29 @@
+[package]
+name = "omabits"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A minimalist, keyboard-first habit tracker and calendar for Omarchy"
+license = "MIT"
+readme = "README.md"
+keywords = ["habits", "calendar", "omarchy", "hyprland", "egui"]
+categories = ["gui"]
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+eframe = { version = "0.37", default-features = false, features = [
+    "clipboard",
+    "default_fonts",
+    "glow",
+    "links",
+    "wayland",
+    "x11",
+] }
+egui = "0.37"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+
+[profile.release]
+lto = "thin"
+strip = true
