@@ -2713,10 +2713,9 @@ impl OmabitsApp {
                             .color(p.red),
                     ),
                 );
-                }
 
                 ui.add_space(18.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                modal_actions(ui, |ui| {
                     if modal_button(ui, p, "SAVE", 82.0, true, false).clicked() {
                         save = true;
                     }
@@ -2758,9 +2757,6 @@ impl OmabitsApp {
         if save && self.submit_habit_form(&mut form) {
             self.overlay = Overlay::None;
             return;
-        }
-        if focus_name {
-            form.focus_name = true;
         }
         self.overlay = Overlay::Habit(Box::new(form));
     }
@@ -2860,7 +2856,7 @@ impl OmabitsApp {
                 }
 
                 ui.add_space(18.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                modal_actions(ui, |ui| {
                     if modal_button(ui, p, "SAVE", 82.0, true, false).clicked() {
                         save = true;
                     }
@@ -2936,7 +2932,7 @@ impl OmabitsApp {
                         .color(p.dark_foreground),
                 );
                 ui.add_space(20.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                modal_actions(ui, |ui| {
                     if modal_button(ui, p, "DELETE", 82.0, true, true).clicked() {
                         confirmed = true;
                     }
@@ -3063,7 +3059,7 @@ impl OmabitsApp {
                         .color(p.muted),
                 );
                 ui.add_space(12.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                modal_actions(ui, |ui| {
                     if modal_button(ui, p, "CLOSE", 82.0, true, false).clicked() {
                         close = true;
                     }
@@ -3342,6 +3338,14 @@ fn modal_chip(ui: &mut Ui, p: Palette, label: &str, width: f32, active: bool) ->
     response
 }
 
+fn modal_actions(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    // Bound the row height explicitly so right_to_left(Align::Center) does not
+    // expand to the modal's available height and grow the Area every frame.
+    ui.allocate_ui(vec2(ui.available_width(), 28.0), |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), add_contents);
+    });
+}
+
 fn modal_button(
     ui: &mut Ui,
     p: Palette,
@@ -3534,5 +3538,32 @@ mod tests {
 
         app.select_neighbor(1);
         assert!(matches!(app.selection, Some(Selection::Habit(_))));
+    }
+
+    #[test]
+    fn habit_modal_size_is_stable() {
+        let mut app = app();
+        app.focus = Focus::Habits;
+        app.new_for_focus();
+        let ctx = Context::default();
+        let mut raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+
+        let mut sizes = Vec::new();
+        for _ in 0..10 {
+            let mut out = ctx.run_ui(raw_input.take(), |ui| {
+                app.show_overlay(ui.ctx());
+            });
+            out.textures_delta.clear();
+            let area_rect = ctx.memory(|mem| mem.area_rect(Id::unique("habit-editor")));
+            sizes.push(area_rect.map(|r| r.size()));
+        }
+        assert!(sizes.last().unwrap().unwrap().x < 600.0, "modal grew: {sizes:?}");
+        assert!(
+            sizes.windows(2).skip(1).all(|w| w[0] == w[1]),
+            "habit modal size changed across frames: {sizes:?}"
+        );
     }
 }
