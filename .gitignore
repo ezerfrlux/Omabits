@@ -17,3 +17,6 @@ omabits.db*
 .vscode/
 *.swp
 *~
+
+# Local notes
+OMARCHY_DISTRIBUTION.md

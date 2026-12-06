@@ -36,6 +36,7 @@ const MONO_BOLD: &str = "omabits-mono-bold";
 
 const HINTS: &str = "n new   e edit   d delete   space done   tab day/week   ? help";
 const HINTS_NARROW: &str = "n new   space done   tab view   ? help";
+const BUY_ME_A_COFFEE_URL: &str = "https://buymeacoffee.com/ezerfrlux";
 
 // ---------------------------------------------------------------------------
 // Fonts and style
@@ -259,6 +260,7 @@ pub struct OmabitsApp {
     theme_stamp: Option<SystemTime>,
     last_theme_check: Instant,
     now_minute: i32,
+    user_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,10 +337,16 @@ struct StatusMessage {
 
 enum Overlay {
     None,
+    Welcome(Box<WelcomeForm>),
     Habit(Box<HabitForm>),
     Block(Box<BlockForm>),
     Help,
     Confirm(Confirm),
+}
+
+struct WelcomeForm {
+    name: String,
+    focus_name: bool,
 }
 
 struct HabitForm {
@@ -404,6 +412,12 @@ enum Action {
 impl OmabitsApp {
     pub fn new(db: Database, config: AppConfig) -> Self {
         let today = Local::now().date_naive();
+        let stored_name = db.get_meta("user_name").ok().flatten();
+        let first_run = stored_name.is_none();
+        let user_name = stored_name
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+
         let mut app = Self {
             db,
             config,
@@ -415,7 +429,14 @@ impl OmabitsApp {
             view: ViewMode::Day,
             focus: Focus::Habits,
             selection: None,
-            overlay: Overlay::None,
+            overlay: if first_run {
+                Overlay::Welcome(Box::new(WelcomeForm {
+                    name: String::new(),
+                    focus_name: true,
+                }))
+            } else {
+                Overlay::None
+            },
             drag: None,
             status: None,
             theme_stamp: config::appearance_stamp(),
@@ -424,6 +445,7 @@ impl OmabitsApp {
                 let now = Local::now();
                 now.hour() as i32 * 60 + now.minute() as i32
             },
+            user_name,
         };
         app.reload_all();
         if std::env::var_os("OMABITS_DEBUG_HABIT").is_some() {
@@ -1103,7 +1125,9 @@ impl OmabitsApp {
         let min_rect = Rect::from_min_size(pos2(right - 24.0, cy - 12.0), vec2(24.0, 24.0));
         right -= 32.0;
         let help_rect = Rect::from_min_size(pos2(right - 24.0, cy - 12.0), vec2(24.0, 24.0));
-        right -= 34.0;
+        right -= 28.0;
+        let coffee_rect = Rect::from_min_size(pos2(right - 24.0, cy - 12.0), vec2(24.0, 24.0));
+        right -= 32.0;
         let week_rect = Rect::from_min_size(pos2(right - 46.0, cy - 12.0), vec2(46.0, 24.0));
         let day_rect = Rect::from_min_size(pos2(right - 88.0, cy - 12.0), vec2(42.0, 24.0));
 
@@ -1254,6 +1278,20 @@ impl OmabitsApp {
             self.view = ViewMode::Week;
         }
 
+        if flat_icon_button(
+            ui,
+            coffee_rect,
+            "♥",
+            mono(11.0),
+            p,
+            Id::unique("top-coffee"),
+            false,
+        )
+        .on_hover_text("Buy Me a Coffee")
+        .clicked()
+        {
+            self.overlay = Overlay::Help;
+        }
         if flat_icon_button(
             ui,
             help_rect,
@@ -1414,10 +1452,18 @@ impl OmabitsApp {
                 header_rect.bottom() - 0.5,
                 Stroke::new(1.0, p.border_soft),
             );
-            painter.text(
+            let title_clip = Rect::from_min_max(
+                header_rect.min,
+                pos2(header_rect.right() - 64.0, header_rect.bottom()),
+            );
+            let header_label = match &self.user_name {
+                Some(name) => format!("{} · HABITS", name.to_uppercase()),
+                None => "HABITS".to_owned(),
+            };
+            painter.with_clip_rect(title_clip).text(
                 pos2(header_rect.left() + 16.0, header_rect.top() + 14.0),
                 Align2::LEFT_CENTER,
-                "HABITS",
+                header_label,
                 mono(9.5),
                 p.accent,
             );
@@ -2576,11 +2622,91 @@ impl OmabitsApp {
         let overlay = std::mem::replace(&mut self.overlay, Overlay::None);
         match overlay {
             Overlay::None => {}
+            Overlay::Welcome(form) => self.show_welcome_modal(ctx, *form),
             Overlay::Habit(form) => self.show_habit_modal(ctx, *form),
             Overlay::Block(form) => self.show_block_modal(ctx, *form),
             Overlay::Help => self.show_help_modal(ctx),
             Overlay::Confirm(confirm) => self.show_confirm_modal(ctx, confirm),
         }
+    }
+
+    fn show_welcome_modal(&mut self, ctx: &Context, mut form: WelcomeForm) {
+        let p = self.config.theme.palette;
+        let mut save = false;
+        let mut skip = false;
+
+        let response = egui::Modal::new(Id::unique("welcome"))
+            .frame(modal_frame(p))
+            .backdrop_color(Color32::from_rgba_unmultiplied(0, 0, 0, 160))
+            .show(ctx, |ui| {
+                ui.set_width(430.0);
+                if ui.input(|input| input.key_pressed(Key::Enter)) {
+                    save = true;
+                }
+                ui.label(
+                    RichText::new("WELCOME")
+                        .font(mono(9.5))
+                        .color(p.accent)
+                        .extra_letter_spacing(0.8),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new("What should we call you?")
+                        .font(sans_bold(19.0))
+                        .color(p.bright_foreground),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Personalize your habit rail. You can skip this anytime.")
+                        .font(sans(11.5))
+                        .color(p.dark_foreground),
+                );
+
+                field_label(ui, p, "YOUR NAME");
+                let name = text_input(ui, p, &mut form.name, 418.0, "welcome-name", false);
+                if form.focus_name {
+                    name.request_focus();
+                    form.focus_name = false;
+                }
+                if name.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                    save = true;
+                }
+
+                ui.add_space(18.0);
+                modal_actions(ui, |ui| {
+                    if modal_button(ui, p, "START", 82.0, true, false).clicked() {
+                        save = true;
+                    }
+                    if modal_button(ui, p, "SKIP", 78.0, false, false).clicked() {
+                        skip = true;
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("ENTER continue   ·   ESC skip")
+                        .font(mono(8.5))
+                        .color(p.muted),
+                );
+            });
+
+        if response.should_close() || skip {
+            if let Err(error) = self.db.set_meta("user_name", "") {
+                self.set_error(format!("Could not save name: {error}"));
+            }
+            self.user_name = None;
+            self.overlay = Overlay::None;
+            return;
+        }
+        if save {
+            let trimmed = form.name.trim().to_owned();
+            if let Err(error) = self.db.set_meta("user_name", &trimmed) {
+                self.set_error(format!("Could not save name: {error}"));
+            }
+            self.user_name = (!trimmed.is_empty()).then_some(trimmed);
+            self.overlay = Overlay::None;
+            return;
+        }
+        self.overlay = Overlay::Welcome(Box::new(form));
     }
 
     fn show_habit_modal(&mut self, ctx: &Context, mut form: HabitForm) {
@@ -3047,7 +3173,27 @@ impl OmabitsApp {
                     }
                 }
 
-                ui.add_space(18.0);
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new("SUPPORT")
+                        .font(mono(8.5))
+                        .color(p.muted)
+                        .extra_letter_spacing(0.8),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if modal_button(ui, p, "BUY ME A COFFEE", 148.0, false, false).clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(BUY_ME_A_COFFEE_URL));
+                    }
+                    ui.label(
+                        RichText::new("Enjoying Omabits? Support development")
+                            .font(sans(11.0))
+                            .color(p.dark_foreground),
+                    );
+                });
+
+                ui.add_space(16.0);
                 ui.label(
                     RichText::new(format!("theme  {theme_source}"))
                         .font(mono(8.5))
@@ -3564,6 +3710,45 @@ mod tests {
         assert!(
             sizes.windows(2).skip(1).all(|w| w[0] == w[1]),
             "habit modal size changed across frames: {sizes:?}"
+        );
+    }
+
+    #[test]
+    fn first_run_shows_welcome_and_persists_name() {
+        let db = Database::open_in_memory().expect("in-memory database");
+        let fresh = OmabitsApp::new(db, AppConfig::load());
+        assert!(matches!(fresh.overlay, Overlay::Welcome(_)));
+        assert_eq!(fresh.user_name, None);
+
+        let db = Database::open_in_memory().expect("in-memory database");
+        db.set_meta("user_name", "Ezer").unwrap();
+        let returning = OmabitsApp::new(db, AppConfig::load());
+        assert!(matches!(returning.overlay, Overlay::None));
+        assert_eq!(returning.user_name.as_deref(), Some("Ezer"));
+    }
+
+    #[test]
+    fn welcome_modal_size_is_stable() {
+        let mut app = app();
+        assert!(matches!(app.overlay, Overlay::Welcome(_)));
+        let ctx = Context::default();
+        let mut raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+
+        let mut sizes = Vec::new();
+        for _ in 0..10 {
+            let mut out = ctx.run_ui(raw_input.take(), |ui| {
+                app.show_overlay(ui.ctx());
+            });
+            out.textures_delta.clear();
+            let area_rect = ctx.memory(|mem| mem.area_rect(Id::unique("welcome")));
+            sizes.push(area_rect.map(|r| r.size()));
+        }
+        assert!(
+            sizes.windows(2).skip(1).all(|w| w[0] == w[1]),
+            "welcome modal size changed across frames: {sizes:?}"
         );
     }
 }

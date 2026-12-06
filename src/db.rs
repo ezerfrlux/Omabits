@@ -86,6 +86,11 @@ impl Database {
                 color            TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_completions_date ON completions(date);
             CREATE INDEX IF NOT EXISTS idx_blocks_date ON time_blocks(date);
             ",
@@ -266,6 +271,25 @@ impl Database {
             .execute("DELETE FROM time_blocks WHERE id = ?1", params![id])?;
         Ok(())
     }
+
+    pub fn get_meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
 }
 
 fn map_habit(row: &Row<'_>) -> rusqlite::Result<Habit> {
@@ -347,5 +371,17 @@ mod tests {
 
         db.delete_block(id).unwrap();
         assert!(db.list_blocks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn meta_round_trip() {
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(db.get_meta("user_name").unwrap(), None);
+
+        db.set_meta("user_name", "Ezer").unwrap();
+        assert_eq!(db.get_meta("user_name").unwrap().as_deref(), Some("Ezer"));
+
+        db.set_meta("user_name", "").unwrap();
+        assert_eq!(db.get_meta("user_name").unwrap().as_deref(), Some(""));
     }
 }
