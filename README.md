@@ -4,11 +4,7 @@ A minimalist, keyboard-first habit tracker and calendar built for
 [Omarchy](https://omarchy.org). Flat dark surfaces, crisp 1px rules, zero window
 decorations, and a hand-drawn schedule that stays out of the way.
 
-> **Screenshot**
->
-> _Placeholder — run Omabits on your desktop, press `Tab` for the week view, and
-> drop a capture at `docs/screenshot.png`._ A suggested shot is the week view
-> with a few habits and blocks scheduled.
+![Preview Image](/assets/preview.png)
 
 ---
 

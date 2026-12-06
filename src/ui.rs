@@ -426,6 +426,13 @@ impl OmabitsApp {
             },
         };
         app.reload_all();
+        if std::env::var_os("OMABITS_DEBUG_HABIT").is_some() {
+            app.open_habit_editor(None);
+            if let Overlay::Habit(form) = &mut app.overlay {
+                form.daily = false;
+                form.focus_name = false;
+            }
+        }
         app
     }
 
@@ -2582,7 +2589,6 @@ impl OmabitsApp {
         let mut save = false;
         let mut cancel = false;
         let mut delete = false;
-        let mut focus_name = false;
 
         let response = egui::Modal::new(Id::unique("habit-editor"))
             .frame(modal_frame(p))
@@ -2614,7 +2620,6 @@ impl OmabitsApp {
                 if form.focus_name {
                     name.request_focus();
                     form.focus_name = false;
-                    focus_name = true;
                 }
                 if name.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
                     save = true;
@@ -2644,6 +2649,7 @@ impl OmabitsApp {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if modal_chip(ui, p, "DAILY", 64.0, form.daily).clicked() {
                         form.daily = true;
+                        form.days = [true; 7];
                     }
                     if modal_chip(ui, p, "CUSTOM", 72.0, !form.daily).clicked() {
                         if form.days.iter().all(|day| *day) {
@@ -2652,18 +2658,18 @@ impl OmabitsApp {
                         form.daily = false;
                     }
                 });
-                if !form.daily {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for (index, label) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate()
-                        {
-                            if modal_chip(ui, p, label, 26.0, form.days[index]).clicked() {
-                                form.days[index] = !form.days[index];
-                            }
+                // Always render the weekday row, even for a daily habit, so the
+                // modal never changes height (and never jumps) while editing.
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (index, label) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+                        if modal_chip(ui, p, label, 26.0, form.days[index]).clicked() {
+                            form.daily = false;
+                            form.days[index] = !form.days[index];
                         }
-                    });
-                }
+                    }
+                });
 
                 field_label(ui, p, "ACCENT");
                 ui.horizontal(|ui| {
@@ -2696,13 +2702,17 @@ impl OmabitsApp {
                     text_input(ui, p, &mut form.color, 88.0, "habit-color", true);
                 });
 
-                if !form.error.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(
+                // Keep the error area reserved so validation does not resize
+                // the modal and shift every control under the cursor.
+                ui.add_space(8.0);
+                ui.add_sized(
+                    vec2(470.0, 16.0),
+                    egui::Label::new(
                         RichText::new(form.error.as_str())
                             .font(mono(9.5))
                             .color(p.red),
-                    );
+                    ),
+                );
                 }
 
                 ui.add_space(18.0);
