@@ -1,6 +1,7 @@
 mod config;
 mod db;
 mod models;
+mod notifications;
 mod ui;
 
 use db::Database;

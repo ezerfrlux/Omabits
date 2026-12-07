@@ -52,6 +52,12 @@ never loses work.
   - Drag an existing block to move it, drag the bottom edge to resize, and
     double-click to edit.
   - Current-time indicator and today highlighting.
+- **Reminders that look native**
+  - At the start of a habit or calendar block, Omabits raises a desktop
+    notification through the same `org.freedesktop.Notifications` service every
+    app uses, preferring Omarchy's own `omarchy-notification-send`.
+  - An optional chime plays with the notification.
+  - Completed habits are never announced.
 - **Keyboard first**
   - `j`/`k`, arrows, `h`/`l`, paging, `t`, `Tab`, `n`, `e`, `d`, `Space`, `?`.
   - Context-aware: the same key acts on the habit rail or the calendar,
@@ -64,8 +70,10 @@ never loses work.
 - **Omarchy integration**
   - Reads `colors.toml` from the active Omarchy theme.
   - Hot-reloads the palette when the theme changes.
+  - Sends notifications through Omarchy's notification daemon, with a fallback
+    to `notify-send` on other desktops.
   - `config.toml` can override individual colours, the visible day range, week
-    start, and font paths.
+    start, font paths, and reminder behaviour.
 - **Local and private**
   - One SQLite file under `~/.local/share/omabits/`.
   - No network access, no telemetry, no background service.
@@ -146,6 +154,13 @@ palette and the defaults below.
 day_start = 6          # first visible hour (0–22)
 day_end = 22           # last visible hour (day_start+1–24)
 week_starts_monday = true
+
+[notifications]
+enabled = true         # raise reminders while Omabits is running
+habits = true          # announce habits at their start time
+blocks = true          # announce calendar blocks at their start time
+sound = true           # play a chime with each reminder
+sound_file = "/usr/share/sounds/freedesktop/stereo/complete.oga"
 
 # Every colour is a #rgb, #rrggbb, or #rrggbbaa string.
 # These override values loaded from the active Omarchy theme.
@@ -268,6 +283,7 @@ src/ui.rs         custom flat interface, painting, input, overlays
 src/models.rs     habit/block domain types, time parsing, streaks
 src/db.rs         SQLite schema and immediate-write CRUD
 src/config.rs     Omarchy theme loading, palette, fonts, overrides
+src/notifications.rs  desktop notifications and the optional chime
 omabits.desktop   freedesktop launcher entry
 assets/omabits.svg  launcher icon
 LICENSE           MIT

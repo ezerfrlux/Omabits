@@ -10,6 +10,7 @@ use crate::models::{
     Frequency, Habit, MINUTES_PER_DAY, TimeBlock, format_time, parse_time, snap_minute, week_start,
     weekday_from_iso,
 };
+use crate::notifications;
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Timelike, Weekday};
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, FontData, FontDefinitions,
@@ -263,6 +264,25 @@ pub struct OmabitsApp {
     last_theme_check: Instant,
     now_minute: i32,
     user_name: Option<String>,
+    /// Last `(date, minute)` pair already checked for reminders.
+    last_reminder_slot: Option<(NaiveDate, i32)>,
+    /// Start times already announced, so a reminder fires only once.
+    fired_reminders: HashSet<ReminderKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ReminderKey {
+    kind: ItemKind,
+    id: i64,
+    date: NaiveDate,
+    start_minute: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Reminder {
+    key: ReminderKey,
+    title: String,
+    body: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,7 +303,7 @@ enum Selection {
     Block(i64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ItemKind {
     Habit,
     Block,
@@ -462,6 +482,8 @@ impl OmabitsApp {
                 now.hour() as i32 * 60 + now.minute() as i32
             },
             user_name,
+            last_reminder_slot: None,
+            fired_reminders: HashSet::new(),
         };
         app.reload_all();
         if std::env::var_os("OMABITS_DEBUG_HABIT").is_some() {
@@ -519,6 +541,7 @@ impl OmabitsApp {
         let now = Local::now();
         self.today = now.date_naive();
         self.now_minute = now.hour() as i32 * 60 + now.minute() as i32;
+        self.process_reminders(self.today, self.now_minute);
 
         if self.last_theme_check.elapsed() >= Duration::from_secs(1) {
             self.last_theme_check = Instant::now();
@@ -540,13 +563,104 @@ impl OmabitsApp {
         }
 
         // Wake up promptly while a transient status message is visible so it
-        // clears on time; otherwise the clock only needs an occasional tick.
+        // clears on time. Otherwise wake at the next minute boundary so a
+        // start-time reminder lands on time even when the window is idle.
         let repaint = if self.status.is_some() {
             Duration::from_millis(250)
         } else {
-            Duration::from_secs(30)
+            Duration::from_secs(60 - u64::from(now.second()).min(59))
         };
         ctx.request_repaint_after(repaint);
+    }
+
+    /// Returns `true` the first time a new `(date, minute)` pair is seen.
+    fn reminder_slot_changed(&mut self, date: NaiveDate, minute: i32) -> bool {
+        match self.last_reminder_slot {
+            None => {
+                // Do not announce everything that started before launch.
+                self.last_reminder_slot = Some((date, minute));
+                false
+            }
+            Some((last_date, last_minute)) if last_date == date && last_minute == minute => false,
+            Some((last_date, _)) => {
+                if last_date != date {
+                    self.fired_reminders.clear();
+                }
+                self.last_reminder_slot = Some((date, minute));
+                true
+            }
+        }
+    }
+
+    /// Bumps the clock and raises notifications for anything starting now.
+    fn process_reminders(&mut self, date: NaiveDate, minute: i32) {
+        if !self.reminder_slot_changed(date, minute) {
+            return;
+        }
+        if !self.config.notifications.enabled {
+            return;
+        }
+
+        for reminder in self.reminders_at(date, minute) {
+            if !self.fired_reminders.insert(reminder.key) {
+                continue;
+            }
+            notifications::notify(&reminder.title, &reminder.body);
+            if self.config.notifications.sound {
+                notifications::play_sound(&self.config.notifications.sound_file);
+            }
+        }
+    }
+
+    /// Habits and blocks that start at `minute` on `date`.
+    fn reminders_at(&self, date: NaiveDate, minute: i32) -> Vec<Reminder> {
+        let mut reminders = Vec::new();
+
+        if self.config.notifications.habits {
+            for habit in &self.habits {
+                if habit.start_minute != minute
+                    || !habit.frequency.is_due(date)
+                    || date < habit.created_date(self.today)
+                    || self
+                        .completions
+                        .get(&habit.id)
+                        .is_some_and(|set| set.contains(&date))
+                {
+                    continue;
+                }
+                reminders.push(Reminder {
+                    key: ReminderKey {
+                        kind: ItemKind::Habit,
+                        id: habit.id,
+                        date,
+                        start_minute: habit.start_minute,
+                    },
+                    title: habit.name.clone(),
+                    body: format!("Habit starting now · {}", habit.time_range()),
+                });
+            }
+        }
+
+        if self.config.notifications.blocks {
+            for block in &self.blocks {
+                if block.date != date || block.start_minute != minute {
+                    continue;
+                }
+                reminders.push(Reminder {
+                    key: ReminderKey {
+                        kind: ItemKind::Block,
+                        id: block.id,
+                        date,
+                        start_minute: block.start_minute,
+                    },
+                    title: block.title.clone(),
+                    body: format!("Block starting now · {}", block.time_range()),
+                });
+            }
+        }
+
+        reminders.sort_by(|a, b| a.title.cmp(&b.title));
+        reminders
     }
 
     fn set_ok(&mut self, text: impl Into<String>) {
@@ -3870,6 +3984,54 @@ mod tests {
 
         assert!(!app.submit_block_form(&mut form));
         assert_eq!(form.error, "End time must be after start time.");
+    }
+
+    #[test]
+    fn reminders_fire_at_the_start_minute_only() {
+        let mut app = app();
+        app.config.notifications.habits = true;
+        app.config.notifications.blocks = true;
+        app.db
+            .insert_habit(&sample_habit(app.today))
+            .expect("insert habit");
+        app.db
+            .insert_block(&TimeBlock {
+                id: 0,
+                title: "Focus".to_owned(),
+                date: app.today,
+                start_minute: 9 * 60,
+                duration_minutes: 30,
+                color: "#58a6ff".to_owned(),
+            })
+            .expect("insert block");
+        app.reload_all();
+
+        let due = app.reminders_at(app.today, 9 * 60);
+        assert_eq!(due.len(), 2);
+        assert!(due.iter().any(|reminder| reminder.title == "Read"));
+        assert!(due.iter().any(|reminder| reminder.title == "Focus"));
+        assert!(app.reminders_at(app.today, 9 * 60 + 1).is_empty());
+    }
+
+    #[test]
+    fn completed_habits_are_not_announced() {
+        let mut app = app();
+        app.config.notifications.habits = true;
+        let habit = sample_habit(app.today);
+        let id = app.db.insert_habit(&habit).expect("insert habit");
+        app.reload_all();
+        app.completions.entry(id).or_default().insert(app.today);
+
+        assert!(app.reminders_at(app.today, 9 * 60).is_empty());
+    }
+
+    #[test]
+    fn reminder_slots_advance_once_per_minute() {
+        let mut app = app();
+        assert!(!app.reminder_slot_changed(app.today, 9 * 60));
+        assert!(!app.reminder_slot_changed(app.today, 9 * 60));
+        assert!(app.reminder_slot_changed(app.today, 9 * 60 + 1));
+        assert!(app.reminder_slot_changed(app.today + ChronoDuration::days(1), 0));
     }
 
     #[test]

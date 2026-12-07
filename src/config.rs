@@ -14,6 +14,7 @@ use std::time::SystemTime;
 pub const APP_DIR: &str = "omabits";
 pub const DEFAULT_DAY_START: i32 = 6;
 pub const DEFAULT_DAY_END: i32 = 22;
+pub const DEFAULT_SOUND_FILE: &str = "/usr/share/sounds/freedesktop/stereo/complete.oga";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -156,12 +157,37 @@ pub struct Theme {
     pub source: String,
 }
 
+/// When Omabits should raise a desktop notification and whether it chimes.
+#[derive(Clone, Debug)]
+pub struct NotificationConfig {
+    pub enabled: bool,
+    /// Notify when a scheduled habit starts.
+    pub habits: bool,
+    /// Notify when a calendar block starts.
+    pub blocks: bool,
+    pub sound: bool,
+    pub sound_file: PathBuf,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            habits: true,
+            blocks: true,
+            sound: true,
+            sound_file: PathBuf::from(DEFAULT_SOUND_FILE),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     pub theme: Theme,
     pub day_start: i32,
     pub day_end: i32,
     pub week_starts_monday: bool,
+    pub notifications: NotificationConfig,
     pub font_sans: Option<PathBuf>,
     pub font_sans_bold: Option<PathBuf>,
     pub font_mono: Option<PathBuf>,
@@ -185,11 +211,24 @@ impl AppConfig {
             .clamp(day_start + 1, 24);
 
         let fonts = &file.fonts;
+        let notifications = NotificationConfig {
+            enabled: file.notifications.enabled.unwrap_or(true),
+            habits: file.notifications.habits.unwrap_or(true),
+            blocks: file.notifications.blocks.unwrap_or(true),
+            sound: file.notifications.sound.unwrap_or(true),
+            sound_file: file
+                .notifications
+                .sound_file
+                .as_deref()
+                .map(expand_tilde)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_SOUND_FILE)),
+        };
         Self {
             theme,
             day_start,
             day_end,
             week_starts_monday: file.general.week_starts_monday.unwrap_or(true),
+            notifications,
             font_sans: resolve_font(
                 fonts.sans.as_deref(),
                 &[
@@ -441,6 +480,8 @@ struct FileConfig {
     #[serde(default)]
     general: GeneralOverrides,
     #[serde(default)]
+    notifications: NotificationOverrides,
+    #[serde(default)]
     fonts: FontOverrides,
 }
 
@@ -449,6 +490,15 @@ struct GeneralOverrides {
     day_start: Option<i32>,
     day_end: Option<i32>,
     week_starts_monday: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct NotificationOverrides {
+    enabled: Option<bool>,
+    habits: Option<bool>,
+    blocks: Option<bool>,
+    sound: Option<bool>,
+    sound_file: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
