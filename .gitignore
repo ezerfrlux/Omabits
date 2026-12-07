@@ -20,3 +20,7 @@ omabits.db*
 
 # Local notes
 OMARCHY_DISTRIBUTION.md
+
+# Locally installed agent skills and their lockfile
+/.agents/
+/skills-lock.json

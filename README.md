@@ -31,8 +31,8 @@ never loses work.
 2. Press `n` to create a habit: give it a name, pick a time and duration, choose
    daily or custom weekdays, and pick an accent.
 3. Press `Space` (or click the checkbox) to mark the selected date complete.
-4. Press `Tab` for the week view, or click an empty slot on the calendar to
-   reserve a one-off block.
+4. Press `Tab` for the week view, or click an empty slot / drag across a time
+   range on the calendar to reserve a one-off block.
 5. Press `?` at any time for the full keyboard reference.
 
 ## Features
@@ -47,8 +47,10 @@ never loses work.
   - Day and week views over an hourly grid (06:00–22:00 by default).
   - Recurring habits and one-off time blocks share the same surface.
   - Overlapping items split into lanes automatically.
-  - Click an empty slot to quick-create a block, drag to move, drag the bottom
-    edge to resize, double-click to edit.
+  - Click an empty slot to quick-create a block, or drag across an empty time
+    range to create one with its start and end already filled in.
+  - Drag an existing block to move it, drag the bottom edge to resize, and
+    double-click to edit.
   - Current-time indicator and today highlighting.
 - **Keyboard first**
   - `j`/`k`, arrows, `h`/`l`, paging, `t`, `Tab`, `n`, `e`, `d`, `Space`, `?`.
@@ -230,6 +232,7 @@ reloads fonts and colours when they change.
 | Click a habit checkbox | Toggle completion for the selected date |
 | Double-click a habit | Edit it |
 | Click an empty calendar slot | Create a block at the snapped 15-minute slot |
+| Drag across an empty calendar slot | Create a block for the dragged start/end range |
 | Drag a block | Move it in time (and across days in week view) |
 | Drag a block's bottom edge | Resize it |
 | Double-click a block | Edit it |

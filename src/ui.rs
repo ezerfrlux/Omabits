@@ -7,7 +7,8 @@
 use crate::config::{self, AppConfig, Palette};
 use crate::db::{self, Database};
 use crate::models::{
-    Frequency, Habit, TimeBlock, format_time, parse_time, snap_minute, week_start, weekday_from_iso,
+    Frequency, Habit, MINUTES_PER_DAY, TimeBlock, format_time, parse_time, snap_minute, week_start,
+    weekday_from_iso,
 };
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Timelike, Weekday};
 use eframe::egui::{
@@ -256,6 +257,7 @@ pub struct OmabitsApp {
     selection: Option<Selection>,
     overlay: Overlay,
     drag: Option<DragState>,
+    range_drag: Option<RangeDrag>,
     status: Option<StatusMessage>,
     theme_stamp: Option<SystemTime>,
     last_theme_check: Instant,
@@ -323,6 +325,19 @@ enum DragMode {
     Resize,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RangeDrag {
+    date: NaiveDate,
+    anchor_minute: i32,
+    cursor_minute: i32,
+}
+
+impl RangeDrag {
+    fn bounds(self, range: (i32, i32)) -> (i32, i32) {
+        snapped_range(self.anchor_minute, self.cursor_minute, range.0, range.1)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StatusKind {
     Ok,
@@ -367,7 +382,7 @@ struct BlockForm {
     title: String,
     date: String,
     time: String,
-    duration: String,
+    end_time: String,
     color: String,
     error: String,
     focus_title: bool,
@@ -438,6 +453,7 @@ impl OmabitsApp {
                 Overlay::None
             },
             drag: None,
+            range_drag: None,
             status: None,
             theme_stamp: config::appearance_stamp(),
             last_theme_check: Instant::now(),
@@ -1049,12 +1065,14 @@ fn habit_form_from(habit: &Habit) -> HabitForm {
 }
 
 fn default_block_form(palette: Palette, date: NaiveDate, start: i32, duration: i32) -> BlockForm {
+    let start = start.clamp(0, MINUTES_PER_DAY - 15);
+    let end = (start + duration.max(15)).min(MINUTES_PER_DAY);
     BlockForm {
         id: None,
         title: String::new(),
         date: date.format("%Y-%m-%d").to_string(),
         time: format_time(start),
-        duration: duration.to_string(),
+        end_time: format_block_end(end),
         color: config::to_hex(palette.blue),
         error: String::new(),
         focus_title: true,
@@ -1067,10 +1085,27 @@ fn block_form_from(block: &TimeBlock) -> BlockForm {
         title: block.title.clone(),
         date: block.date.format("%Y-%m-%d").to_string(),
         time: format_time(block.start_minute),
-        duration: block.duration_minutes.to_string(),
+        end_time: format_block_end(block.end_minute()),
         color: block.color.clone(),
         error: String::new(),
         focus_title: false,
+    }
+}
+
+fn format_block_end(minute: i32) -> String {
+    if minute >= MINUTES_PER_DAY {
+        "24:00".to_owned()
+    } else {
+        format_time(minute)
+    }
+}
+
+fn parse_block_end(value: &str) -> Option<i32> {
+    let value = value.trim();
+    if matches!(value, "24:00" | "24.00" | "2400") {
+        Some(MINUTES_PER_DAY)
+    } else {
+        parse_time(value)
     }
 }
 
@@ -1802,7 +1837,7 @@ impl OmabitsApp {
             );
         }
 
-        let grid_response = ui.interact(grid, Id::unique("calendar-grid"), Sense::click());
+        let grid_response = ui.interact(grid, Id::unique("calendar-grid"), Sense::click_and_drag());
 
         let mut layouts = Vec::with_capacity(days.len());
         for (index, date) in days.iter().enumerate() {
@@ -1836,13 +1871,29 @@ impl OmabitsApp {
         self.paint_time_grid(ui, grid, &days, day_view, range_start, range_end, p);
 
         let pointer = ui.input(|input| input.pointer.hover_pos());
+        let press_origin = ui.input(|input| input.pointer.press_origin());
         let over_item = pointer.is_some_and(|pos| {
             layouts
                 .iter()
                 .any(|layout| layout.rects.iter().any(|rect| rect.contains(pos)))
         });
+        let press_started_over_item = press_origin.is_some_and(|pos| {
+            layouts
+                .iter()
+                .any(|layout| layout.rects.iter().any(|rect| rect.contains(pos)))
+        });
 
-        let hover_slot = if self.drag.is_none() && !over_item {
+        self.update_range_drag(
+            ui,
+            &grid_response,
+            grid,
+            &days,
+            (range_start, range_end),
+            day_view,
+            press_started_over_item,
+        );
+
+        let hover_slot = if self.drag.is_none() && self.range_drag.is_none() && !over_item {
             pointer.filter(|pos| grid.contains(*pos)).map(|pos| {
                 let date = if day_view {
                     days[0]
@@ -1857,7 +1908,16 @@ impl OmabitsApp {
             None
         };
 
-        if let Some((date, minute)) = hover_slot {
+        if let Some(draft) = self.range_drag {
+            let index = days.iter().position(|day| *day == draft.date).unwrap_or(0);
+            let column = if day_view {
+                layouts[0].column
+            } else {
+                layouts[index].column
+            };
+            paint_range_draft(ui, column, draft, range_start, range_end, p);
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        } else if let Some((date, minute)) = hover_slot {
             let index = days.iter().position(|day| *day == date).unwrap_or(0);
             let column = if day_view {
                 layouts[0].column
@@ -1952,6 +2012,65 @@ impl OmabitsApp {
                 self.focus = Focus::Calendar;
                 self.open_block_editor(None, Some((date, minute, duration)));
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_range_drag(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        grid: Rect,
+        dates: &[NaiveDate],
+        range: (i32, i32),
+        day_view: bool,
+        press_started_over_item: bool,
+    ) {
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        let press_origin = ui.input(|input| input.pointer.press_origin());
+        let latest_start = (range.1 - 15).max(range.0);
+
+        if response.drag_started()
+            && !press_started_over_item
+            && self.drag.is_none()
+            && let Some(pos) = press_origin.or(pointer)
+        {
+            let date = if day_view {
+                dates[0]
+            } else {
+                date_at_x(pos.x, grid, dates[0], dates.len())
+            };
+            let minute = snap_minute(y_to_minute(pos.y, grid, range.0, range.1), 15)
+                .clamp(range.0, latest_start);
+            self.range_drag = Some(RangeDrag {
+                date,
+                anchor_minute: minute,
+                cursor_minute: minute,
+            });
+            self.selected_date = date;
+            self.focus = Focus::Calendar;
+        }
+
+        if response.dragged()
+            && let Some(drag) = self.range_drag.as_mut()
+            && let Some(pos) = pointer
+        {
+            drag.cursor_minute =
+                snap_minute(y_to_minute(pos.y, grid, range.0, range.1), 15).clamp(range.0, range.1);
+        }
+
+        if response.drag_stopped()
+            && let Some(mut drag) = self.range_drag.take()
+        {
+            if let Some(pos) = pointer {
+                drag.cursor_minute = snap_minute(y_to_minute(pos.y, grid, range.0, range.1), 15)
+                    .clamp(range.0, range.1);
+            }
+            let (start, end) = drag.bounds(range);
+            let duration = (end - start).max(15);
+            self.selected_date = drag.date;
+            self.focus = Focus::Calendar;
+            self.open_block_editor(None, Some((drag.date, start, duration)));
         }
     }
 
@@ -2428,6 +2547,20 @@ fn date_at_x(x: f32, grid: Rect, start: NaiveDate, days: usize) -> NaiveDate {
     start + ChronoDuration::days(index)
 }
 
+fn snapped_range(
+    anchor_minute: i32,
+    cursor_minute: i32,
+    range_start: i32,
+    range_end: i32,
+) -> (i32, i32) {
+    let latest_start = (range_end - 15).max(range_start);
+    let anchor = snap_minute(anchor_minute, 15).clamp(range_start, latest_start);
+    let cursor = snap_minute(cursor_minute, 15).clamp(range_start, range_end);
+    let start = anchor.min(cursor);
+    let end = anchor.max(cursor).max(start + 15).min(range_end).max(start);
+    (start, end)
+}
+
 fn habit_check_rect(item: &CalItem, rect: Rect, day_view: bool) -> Option<Rect> {
     if item.kind != ItemKind::Habit || !day_view || rect.width() < 170.0 || rect.height() < 24.0 {
         return None;
@@ -2608,6 +2741,45 @@ fn paint_ghost(ui: &Ui, column: Rect, minute: i32, range_start: i32, range_end: 
         mono(8.3),
         p.accent,
     );
+}
+
+fn paint_range_draft(
+    ui: &Ui,
+    column: Rect,
+    draft: RangeDrag,
+    range_start: i32,
+    range_end: i32,
+    p: Palette,
+) {
+    let (start, end) = draft.bounds((range_start, range_end));
+    let y0 = minute_to_y(start, column, range_start, range_end) + 1.0;
+    let y1 = (minute_to_y(end, column, range_start, range_end) - 1.0).max(y0 + 3.0);
+    let rect = Rect::from_min_max(
+        pos2(column.left() + 2.0, y0),
+        pos2(column.right() - 2.0, y1),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, with_alpha(p.blue, 46));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, with_alpha(p.blue, 220)),
+        StrokeKind::Inside,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(rect.min, vec2(2.5, rect.height())),
+        CornerRadius::ZERO,
+        p.blue,
+    );
+    if rect.height() >= 18.0 {
+        painter.with_clip_rect(rect).text(
+            pos2(rect.left() + 7.0, rect.top() + 4.0),
+            Align2::LEFT_TOP,
+            format!("{}–{}", format_time(start), format_time(end)),
+            mono(8.5),
+            p.bright_foreground,
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2935,10 +3107,10 @@ impl OmabitsApp {
                 field_label(ui, p, "TIME");
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(RichText::new("START").font(mono(8.5)).color(p.muted));
                     text_input(ui, p, &mut form.time, 68.0, "block-time", true);
-                    ui.label(RichText::new("DURATION").font(mono(8.5)).color(p.muted));
-                    text_input(ui, p, &mut form.duration, 58.0, "block-duration", true);
-                    ui.label(RichText::new("MIN").font(mono(8.5)).color(p.muted));
+                    ui.label(RichText::new("END").font(mono(8.5)).color(p.muted));
+                    text_input(ui, p, &mut form.end_time, 68.0, "block-end-time", true);
                 });
 
                 field_label(ui, p, "ACCENT");
@@ -3317,16 +3489,22 @@ impl OmabitsApp {
             return false;
         };
         let Some(start_minute) = parse_time(&form.time) else {
-            form.error = "Time must look like 09:30.".to_owned();
+            form.error = "Start time must look like 09:30.".to_owned();
             return false;
         };
-        let duration_minutes = match form.duration.trim().parse::<i32>() {
-            Ok(value) if (5..=720).contains(&value) => value,
-            _ => {
-                form.error = "Duration must be between 5 and 720 minutes.".to_owned();
-                return false;
-            }
+        let Some(end_minute) = parse_block_end(&form.end_time) else {
+            form.error = "End time must look like 10:30.".to_owned();
+            return false;
         };
+        if end_minute <= start_minute {
+            form.error = "End time must be after start time.".to_owned();
+            return false;
+        }
+        let duration_minutes = end_minute - start_minute;
+        if !(5..=720).contains(&duration_minutes) {
+            form.error = "End time must be 5 to 720 minutes after start time.".to_owned();
+            return false;
+        }
         let Some(color) = config::normalize_hex(&form.color) else {
             form.error = "Accent must be a hex colour such as #58a6ff.".to_owned();
             return false;
@@ -3646,6 +3824,55 @@ mod tests {
     }
 
     #[test]
+    fn range_drag_snaps_and_keeps_minimum_duration() {
+        assert_eq!(snapped_range(600, 540, 360, 1320), (540, 600));
+        assert_eq!(snapped_range(540, 540, 360, 1320), (540, 555));
+        assert_eq!(snapped_range(1320, 1320, 360, 1320), (1305, 1320));
+    }
+
+    #[test]
+    fn block_form_keeps_the_end_time() {
+        let app = app();
+        let form = default_block_form(app.config.theme.palette, app.today, 9 * 60, 90);
+        assert_eq!(form.time, "09:00");
+        assert_eq!(form.end_time, "10:30");
+
+        let block = TimeBlock {
+            id: 1,
+            title: "Late".to_owned(),
+            date: app.today,
+            start_minute: 23 * 60,
+            duration_minutes: 60,
+            color: "#58a6ff".to_owned(),
+        };
+        assert_eq!(block_form_from(&block).end_time, "24:00");
+    }
+
+    #[test]
+    fn block_form_saves_the_start_and_end_times() {
+        let mut app = app();
+        let mut form = default_block_form(app.config.theme.palette, app.today, 9 * 60, 60);
+        form.title = "Focus".to_owned();
+        form.end_time = "10:15".to_owned();
+
+        assert!(app.submit_block_form(&mut form));
+        let block = app.blocks.first().expect("saved block");
+        assert_eq!(block.start_minute, 9 * 60);
+        assert_eq!(block.duration_minutes, 75);
+    }
+
+    #[test]
+    fn block_form_rejects_an_end_before_the_start() {
+        let mut app = app();
+        let mut form = default_block_form(app.config.theme.palette, app.today, 9 * 60, 60);
+        form.title = "Focus".to_owned();
+        form.end_time = "08:30".to_owned();
+
+        assert!(!app.submit_block_form(&mut form));
+        assert_eq!(form.error, "End time must be after start time.");
+    }
+
+    #[test]
     fn toggling_completion_persists() {
         let mut app = app();
         let habit = sample_habit(app.today);
@@ -3706,7 +3933,10 @@ mod tests {
             let area_rect = ctx.memory(|mem| mem.area_rect(Id::unique("habit-editor")));
             sizes.push(area_rect.map(|r| r.size()));
         }
-        assert!(sizes.last().unwrap().unwrap().x < 600.0, "modal grew: {sizes:?}");
+        assert!(
+            sizes.last().unwrap().unwrap().x < 600.0,
+            "modal grew: {sizes:?}"
+        );
         assert!(
             sizes.windows(2).skip(1).all(|w| w[0] == w[1]),
             "habit modal size changed across frames: {sizes:?}"
