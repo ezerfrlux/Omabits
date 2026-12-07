@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Omabits start-time reminders every minute
+
+[Timer]
+OnCalendar=*:0/1
+AccuracySec=1s
+Unit=omabits-notify.service
+
+[Install]
+WantedBy=timers.target

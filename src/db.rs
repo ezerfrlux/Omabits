@@ -91,8 +91,15 @@ impl Database {
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS sent_reminders (
+                key     TEXT PRIMARY KEY,
+                day     TEXT NOT NULL,
+                sent_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_completions_date ON completions(date);
             CREATE INDEX IF NOT EXISTS idx_blocks_date ON time_blocks(date);
+            CREATE INDEX IF NOT EXISTS idx_sent_reminders_day ON sent_reminders(day);
             ",
         )
     }
@@ -290,6 +297,31 @@ impl Database {
         )?;
         Ok(())
     }
+
+    /// Atomically claims a reminder; `true` means this caller must deliver it.
+    ///
+    /// The window and the systemd timer can run at the same instant, so the
+    /// unique key decides which one sends the notification and the chime.
+    pub fn claim_reminder(&self, key: &str, day: NaiveDate) -> rusqlite::Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT OR IGNORE INTO sent_reminders (key, day, sent_at)
+             VALUES (?1, ?2, ?3)",
+            params![
+                key,
+                day.format("%Y-%m-%d").to_string(),
+                Local::now().to_rfc3339()
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Drops claim records older than `before` so the table stays small.
+    pub fn prune_reminders(&self, before: NaiveDate) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM sent_reminders WHERE day < ?1",
+            params![before.format("%Y-%m-%d").to_string()],
+        )
+    }
 }
 
 fn map_habit(row: &Row<'_>) -> rusqlite::Result<Habit> {
@@ -383,5 +415,24 @@ mod tests {
 
         db.set_meta("user_name", "").unwrap();
         assert_eq!(db.get_meta("user_name").unwrap().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn reminders_are_claimed_once_and_pruned() {
+        let db = Database::open_in_memory().unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        let key = "block:1:2026-12-06:540";
+
+        assert!(db.claim_reminder(key, day).unwrap());
+        assert!(!db.claim_reminder(key, day).unwrap());
+
+        let old = day - chrono::Duration::days(30);
+        assert!(db.claim_reminder("old", old).unwrap());
+        assert_eq!(
+            db.prune_reminders(day - chrono::Duration::days(14))
+                .unwrap(),
+            1
+        );
+        assert!(!db.claim_reminder(key, day).unwrap());
     }
 }

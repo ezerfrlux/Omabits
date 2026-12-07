@@ -10,7 +10,7 @@ use crate::models::{
     Frequency, Habit, MINUTES_PER_DAY, TimeBlock, format_time, parse_time, snap_minute, week_start,
     weekday_from_iso,
 };
-use crate::notifications;
+use crate::reminders;
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Timelike, Weekday};
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, FontData, FontDefinitions,
@@ -266,23 +266,6 @@ pub struct OmabitsApp {
     user_name: Option<String>,
     /// Last `(date, minute)` pair already checked for reminders.
     last_reminder_slot: Option<(NaiveDate, i32)>,
-    /// Start times already announced, so a reminder fires only once.
-    fired_reminders: HashSet<ReminderKey>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct ReminderKey {
-    kind: ItemKind,
-    id: i64,
-    date: NaiveDate,
-    start_minute: i32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Reminder {
-    key: ReminderKey,
-    title: String,
-    body: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,7 +286,7 @@ enum Selection {
     Block(i64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ItemKind {
     Habit,
     Block,
@@ -483,7 +466,6 @@ impl OmabitsApp {
             },
             user_name,
             last_reminder_slot: None,
-            fired_reminders: HashSet::new(),
         };
         app.reload_all();
         if std::env::var_os("OMABITS_DEBUG_HABIT").is_some() {
@@ -582,10 +564,7 @@ impl OmabitsApp {
                 false
             }
             Some((last_date, last_minute)) if last_date == date && last_minute == minute => false,
-            Some((last_date, _)) => {
-                if last_date != date {
-                    self.fired_reminders.clear();
-                }
+            Some(_) => {
                 self.last_reminder_slot = Some((date, minute));
                 true
             }
@@ -602,65 +581,27 @@ impl OmabitsApp {
         }
 
         for reminder in self.reminders_at(date, minute) {
-            if !self.fired_reminders.insert(reminder.key) {
-                continue;
-            }
-            notifications::notify(&reminder.title, &reminder.body);
-            if self.config.notifications.sound {
-                notifications::play_sound(&self.config.notifications.sound_file);
+            match self.db.claim_reminder(&reminder.key, date) {
+                Ok(true) => {
+                    reminders::deliver(&self.config.notifications, &reminder.title, &reminder.body)
+                }
+                Ok(false) => {}
+                Err(error) => self.set_error(format!("Could not record reminder: {error}")),
             }
         }
     }
 
     /// Habits and blocks that start at `minute` on `date`.
-    fn reminders_at(&self, date: NaiveDate, minute: i32) -> Vec<Reminder> {
-        let mut reminders = Vec::new();
-
-        if self.config.notifications.habits {
-            for habit in &self.habits {
-                if habit.start_minute != minute
-                    || !habit.frequency.is_due(date)
-                    || date < habit.created_date(self.today)
-                    || self
-                        .completions
-                        .get(&habit.id)
-                        .is_some_and(|set| set.contains(&date))
-                {
-                    continue;
-                }
-                reminders.push(Reminder {
-                    key: ReminderKey {
-                        kind: ItemKind::Habit,
-                        id: habit.id,
-                        date,
-                        start_minute: habit.start_minute,
-                    },
-                    title: habit.name.clone(),
-                    body: format!("Habit starting now · {}", habit.time_range()),
-                });
-            }
-        }
-
-        if self.config.notifications.blocks {
-            for block in &self.blocks {
-                if block.date != date || block.start_minute != minute {
-                    continue;
-                }
-                reminders.push(Reminder {
-                    key: ReminderKey {
-                        kind: ItemKind::Block,
-                        id: block.id,
-                        date,
-                        start_minute: block.start_minute,
-                    },
-                    title: block.title.clone(),
-                    body: format!("Block starting now · {}", block.time_range()),
-                });
-            }
-        }
-
-        reminders.sort_by(|a, b| a.title.cmp(&b.title));
-        reminders
+    fn reminders_at(&self, date: NaiveDate, minute: i32) -> Vec<reminders::Reminder> {
+        reminders::due(
+            &self.habits,
+            &self.blocks,
+            &self.completions,
+            date,
+            minute,
+            self.config.notifications.habits,
+            self.config.notifications.blocks,
+        )
     }
 
     fn set_ok(&mut self, text: impl Into<String>) {

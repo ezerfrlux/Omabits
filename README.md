@@ -57,6 +57,7 @@ never loses work.
     notification through the same `org.freedesktop.Notifications` service every
     app uses, preferring Omarchy's own `omarchy-notification-send`.
   - An optional chime plays with the notification.
+  - The bundled systemd timer keeps reminders working with the window closed.
   - Completed habits are never announced.
 - **Keyboard first**
   - `j`/`k`, arrows, `h`/`l`, paging, `t`, `Tab`, `n`, `e`, `d`, `Space`, `?`.
@@ -76,7 +77,8 @@ never loses work.
     start, font paths, and reminder behaviour.
 - **Local and private**
   - One SQLite file under `~/.local/share/omabits/`.
-  - No network access, no telemetry, no background service.
+  - No network access and no telemetry.
+  - The reminder timer runs entirely on your machine.
 
 ## Requirements
 
@@ -156,7 +158,7 @@ day_end = 22           # last visible hour (day_start+1–24)
 week_starts_monday = true
 
 [notifications]
-enabled = true         # raise reminders while Omabits is running
+enabled = true         # raise start-time reminders
 habits = true          # announce habits at their start time
 blocks = true          # announce calendar blocks at their start time
 sound = true           # play a chime with each reminder
@@ -202,6 +204,44 @@ Colour resolution order:
 
 The app checks the modification times of both files about once per second and
 reloads fonts and colours when they change.
+
+## Notifications
+
+At the start minute of a habit or calendar block, Omabits sends a desktop
+notification and, unless disabled, plays a chime. Delivery uses
+`omarchy-notification-send` when present, so the toast matches the Omarchy
+shell, and falls back to `notify-send` on any other desktop. Both speak to the
+same `org.freedesktop.Notifications` D-Bus service. Completed habits are
+skipped.
+
+Reminders do not depend on the window being open. The repository ships a
+systemd user timer that runs `omabits --notify` once a minute:
+
+```ini
+# systemd/omabits-notify.timer
+OnCalendar=*:0/1
+```
+
+Install it once:
+
+```bash
+install -Dm644 systemd/omabits-notify.service ~/.config/systemd/user/
+install -Dm644 systemd/omabits-notify.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now omabits-notify.timer
+```
+
+The service runs `%h/.local/bin/omabits --notify`; edit `ExecStart` if the
+binary lives elsewhere. `omabits --notify` opens the database, checks what
+starts at that minute, delivers it, and exits.
+
+The window and the timer can meet at the same minute, so both claim each
+reminder in SQLite before sending. The primary key makes the claim atomic and
+only the winner notifies. Moving a block to a new start time arms a fresh
+reminder.
+
+To pause everything, run `systemctl --user disable --now omabits-notify.timer`
+or set `enabled = false` under `[notifications]`.
 
 ## Keybindings
 
@@ -284,6 +324,8 @@ src/models.rs     habit/block domain types, time parsing, streaks
 src/db.rs         SQLite schema and immediate-write CRUD
 src/config.rs     Omarchy theme loading, palette, fonts, overrides
 src/notifications.rs  desktop notifications and the optional chime
+src/reminders.rs  shared start-time reminder logic and headless pass
+systemd/          user timer and service for closed-window reminders
 omabits.desktop   freedesktop launcher entry
 assets/omabits.svg  launcher icon
 LICENSE           MIT
